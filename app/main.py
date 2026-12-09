@@ -4,6 +4,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 
@@ -31,6 +32,7 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    api.include_router(auth_router)
     app.include_router(api)
 
     # Local avatar storage is served from /uploads, outside the /api prefix.
