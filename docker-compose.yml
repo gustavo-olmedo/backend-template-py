@@ -1,0 +1,59 @@
+services:
+  api:
+    build: .
+    container_name: fastapi-backend
+    command: >
+      sh -c "uv sync --frozen &&
+             alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - '8000:8000'
+    env_file: .env
+    environment:
+      - POSTGRES_HOST=db
+      - MAIL_TRANSPORT=smtp://mailpit:1025
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-bookworm
+    container_name: fastapi-db
+    restart: always
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=app
+    ports:
+      - '5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+      - ./init_testdb.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+  # Catches outgoing mail in development: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit
+    container_name: fastapi-mailpit
+    restart: always
+    ports:
+      - '8025:8025'
+      - '1025:1025'
+
+  pgadmin:
+    image: dpage/pgadmin4
+    container_name: fastapi-pgadmin4
+    restart: always
+    environment:
+      - PGADMIN_DEFAULT_EMAIL=admin@admin.com
+      - PGADMIN_DEFAULT_PASSWORD=pgadmin4
+    ports:
+      - '5050:80'
+    depends_on:
+      - db
