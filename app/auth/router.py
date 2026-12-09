@@ -1,24 +1,33 @@
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import identities
+from app.auth import identities, password_tokens
 from app.auth.cookies import clear_auth_cookies, set_auth_cookies
 from app.auth.dependencies import CurrentUser
-from app.auth.schemas import ClientDevice, LoginIn, LoginOut, RegisterIn
+from app.auth.schemas import (
+    ClientDevice,
+    ForgotPasswordIn,
+    LoginIn,
+    LoginOut,
+    RegisterIn,
+    SetPasswordIn,
+)
 from app.auth.sessions import (
     TokenPair,
     create_session,
     get_active_session,
     revoke_session,
+    revoke_user_sessions,
     rotate_session,
 )
 from app.core.config import settings
 from app.core.database import DbSession
-from app.core.schemas import MessageResponse, OkResponse
+from app.core.schemas import MessageResponse, OkMessageResponse, OkResponse
 from app.core.security import decode_token
 from app.devices.service import upsert_by_instance
+from app.mail import service as mail
 from app.models import Role, User
 from app.users.schemas import CurrentUserOut, UserOut
 
@@ -126,3 +135,34 @@ async def logout(
 @router.get("/user", response_model=CurrentUserOut)
 async def me(user: CurrentUser) -> User:
     return user
+
+
+FORGOT_PASSWORD_MESSAGE = "If that email exists, we sent a reset link."
+
+
+@router.post("/forgot-password", status_code=201, response_model=OkMessageResponse)
+async def forgot_password(
+    body: ForgotPasswordIn, background: BackgroundTasks, db: DbSession
+) -> OkMessageResponse:
+    # Same answer whether or not the account exists; the mail is sent after
+    # the response so timing doesn't reveal it either.
+    user = await db.scalar(select(User).where(User.email == body.email))
+    if user is not None:
+        raw = await password_tokens.issue(db, user, "reset")
+        await db.commit()
+        link = password_tokens.set_password_link(raw, "reset")
+        background.add_task(mail.send_reset, user.email, link)
+    return OkMessageResponse(message=FORGOT_PASSWORD_MESSAGE)
+
+
+@router.post("/set-password", status_code=201, response_model=OkMessageResponse)
+async def set_password(body: SetPasswordIn, db: DbSession) -> OkMessageResponse:
+    token = await password_tokens.verify(db, body.token, body.type)
+    user = token.user
+    await identities.upsert_password(db, user, body.password)
+    await password_tokens.consume_all(db, user, body.type)
+    if body.type == "reset":
+        # A reset usually means the old password may be known to someone else.
+        await revoke_user_sessions(db, user.id)
+    await db.commit()
+    return OkMessageResponse(message="Password updated")

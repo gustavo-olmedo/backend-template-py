@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # smtp://user:pass@host:port, smtps://... for implicit TLS, or "console".
     mail_transport: str = "console"
     mail_from: str = "Your App <no-reply@example.com>"
+    mail_app_name: str = "Your App"
+    mail_company_name: str = "Your Company"
 
     google_client_id: str = ""
 
