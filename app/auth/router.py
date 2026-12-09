@@ -3,12 +3,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import identities, password_tokens
+from app.auth import google, identities, password_tokens
 from app.auth.cookies import clear_auth_cookies, set_auth_cookies
 from app.auth.dependencies import CurrentUser
 from app.auth.schemas import (
     ClientDevice,
     ForgotPasswordIn,
+    GoogleLoginIn,
     LoginIn,
     LoginOut,
     RegisterIn,
@@ -28,7 +29,7 @@ from app.core.schemas import MessageResponse, OkMessageResponse, OkResponse
 from app.core.security import decode_token
 from app.devices.service import upsert_by_instance
 from app.mail import service as mail
-from app.models import Role, User
+from app.models import AuthIdentity, Role, User
 from app.users.schemas import CurrentUserOut, UserOut
 
 router = APIRouter(tags=["auth"])
@@ -92,6 +93,38 @@ async def login(
     tokens = await start_session(db, request, user, body)
     await db.commit()
     # Cookies are only set once the session is stored.
+    set_auth_cookies(response, tokens.access, tokens.refresh)
+    return {"user": user, "access_token": tokens.access}
+
+
+@router.post("/sso/google", status_code=201, response_model=LoginOut)
+async def sso_google(
+    body: GoogleLoginIn, request: Request, response: Response, db: DbSession
+) -> dict[str, object]:
+    profile = await google.verify_id_token(body.id_token)
+
+    # Prefer the account already linked to this Google user, then match by email.
+    user = await db.scalar(
+        select(User)
+        .join(AuthIdentity, AuthIdentity.user_id == User.id)
+        .where(
+            AuthIdentity.provider == "google", AuthIdentity.provider_uid == profile.sub
+        )
+    ) or await db.scalar(select(User).where(User.email == profile.email))
+    if user is None:
+        user = User(
+            first_name=profile.first_name,
+            last_name=profile.last_name,
+            email=profile.email,
+            avatar_url=profile.picture,
+            role=await get_role(db, "regular"),
+        )
+        db.add(user)
+        await db.flush()
+
+    await identities.upsert_sso(db, user, "google", profile.sub)
+    tokens = await start_session(db, request, user, body)
+    await db.commit()
     set_auth_cookies(response, tokens.access, tokens.refresh)
     return {"user": user, "access_token": tokens.access}
 
