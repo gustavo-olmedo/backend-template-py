@@ -87,7 +87,7 @@ async def list_users(
         )
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
     users = await db.scalars(
-        query.order_by(User.created_at, User.id)
+        query.order_by(User.created_at, User.email)
         .limit(PAGE_SIZE)
         .offset((page - 1) * PAGE_SIZE)
     )
