@@ -1,8 +1,18 @@
+import logging
 import math
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+)
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,10 +21,13 @@ from app.auth import identities, password_tokens
 from app.auth.dependencies import CurrentUser, get_token_payload, require_permission
 from app.auth.sessions import revoke_user_sessions
 from app.core.database import DbSession
+from app.core.rate_limit import RateLimiter
 from app.core.schemas import OkResponse
 from app.core.security import TokenPayload
 from app.mail import service as mail
 from app.models import Role, User
+from app.storage import get_storage
+from app.users.avatar import ALLOWED_CONTENT_TYPES, MAX_BYTES, normalize_avatar
 from app.users.schemas import (
     PageMeta,
     PasswordChangeIn,
@@ -27,7 +40,10 @@ from app.users.schemas import (
 router = APIRouter(prefix="/users", tags=["users"])
 can_manage_users = [require_permission("users")]
 
+logger = logging.getLogger(__name__)
+
 PAGE_SIZE = 7
+avatar_limiter = RateLimiter(limit=5, window_seconds=60)
 
 
 async def _get_user(db: AsyncSession, user_id: uuid.UUID) -> User:
@@ -121,6 +137,37 @@ async def update_my_password(
     # Sign out other sessions; keep the one making this request.
     await revoke_user_sessions(db, user.id, except_session=payload.sid)
     await db.commit()
+    return user
+
+
+@router.patch("/me/avatar", response_model=UserOut)
+async def update_my_avatar(
+    user: CurrentUser, db: DbSession, avatar: UploadFile = File(...)
+) -> User:
+    """Upload a JPEG, PNG, GIF or WEBP (max 5MB), stored as a 512x512 WEBP."""
+    avatar_limiter.hit(str(user.id))
+    if avatar.content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=400, detail="Only JPEG, PNG, GIF, WEBP are allowed"
+        )
+    data = await avatar.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(status_code=400, detail="File too large (max 5MB).")
+
+    normalized = await run_in_threadpool(normalize_avatar, data)
+    storage = get_storage()
+    uploaded = await storage.upload(normalized, extension="webp")
+
+    previous = user.avatar_public_id
+    user.avatar_url = uploaded.url
+    user.avatar_public_id = uploaded.public_id
+    await db.commit()
+
+    if previous:
+        try:
+            await storage.delete(previous)
+        except Exception:  # Best effort: a leftover file is harmless.
+            logger.warning("Could not delete old avatar %s", previous, exc_info=True)
     return user
 
 
