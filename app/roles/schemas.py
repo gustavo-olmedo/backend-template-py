@@ -28,3 +28,8 @@ class RoleDetailOut(RoleWithPermissionsOut):
 class RoleIn(CamelModel):
     name: NonEmptyStr
     permission_ids: list[uuid.UUID] = Field(min_length=1)
+
+
+class RoleUpdateIn(CamelModel):
+    name: NonEmptyStr
+    permission_ids: list[uuid.UUID] | None = Field(default=None, min_length=1)
