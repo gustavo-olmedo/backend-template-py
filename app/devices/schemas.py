@@ -7,6 +7,7 @@ from pydantic import Field
 from app.core.schemas import CamelModel
 
 Platform = Literal["ios", "android", "web"]
+PushProviderName = Literal["apns", "fcm", "webpush", "none"]
 OptionalText = str | None
 
 
@@ -27,7 +28,7 @@ class DeviceOut(CamelModel):
     id: uuid.UUID
     app_instance_id: uuid.UUID
     platform: Platform
-    push_provider: Literal["apns", "fcm", "webpush", "none"]
+    push_provider: PushProviderName
     locale: str | None
     timezone: str | None
     model: str | None
@@ -37,3 +38,28 @@ class DeviceOut(CamelModel):
     revoked_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class WebPushSubscription(CamelModel):
+    endpoint: str = Field(max_length=2048)
+    p256dh: str = Field(max_length=256)
+    auth: str = Field(max_length=256)
+
+
+class RegisterDeviceIn(DeviceInfo):
+    app_instance_id: uuid.UUID
+    platform: Platform
+    push_provider: PushProviderName | None = None
+    webpush: WebPushSubscription | None = None
+
+
+class HeartbeatIn(CamelModel):
+    app_instance_id: uuid.UUID
+
+
+class PushTokenIn(CamelModel):
+    push_token: str | None = Field(default=None, max_length=4096)
+
+
+class DeviceIdOut(CamelModel):
+    id: uuid.UUID
